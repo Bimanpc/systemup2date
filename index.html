@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="UTF-8" />
+<title>Συγχρονισμός Δικτύου - Bit Timing Demo</title>
+<style>
+  body {
+    font-family: system-ui, sans-serif;
+    margin: 20px;
+    background: #111;
+    color: #eee;
+  }
+  h1 {
+    font-size: 20px;
+    margin-bottom: 10px;
+  }
+  .controls {
+    margin-bottom: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 20px;
+    align-items: center;
+  }
+  label {
+    font-size: 14px;
+  }
+  input[type="text"], input[type="number"], input[type="range"] {
+    margin-left: 5px;
+  }
+  .row {
+    margin: 8px 0;
+    font-size: 13px;
+  }
+  canvas {
+    border: 1px solid #444;
+    background: #000;
+    display: block;
+    margin-top: 10px;
+  }
+  .legend {
+    font-size: 12px;
+    margin-top: 10px;
+  }
+  .legend span {
+    margin-right: 15px;
+  }
+  .square {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .dataLine { background: #00c8ff; }
+  .clockLine { background: #ffcc00; }
+  .samplePoint { background: #00ff66; }
+  .errorSample { background: #ff4444; }
+</style>
+</head>
+<body>
+<h1>Συγχρονισμός Δικτύου - Δειγματοληψία στη μέση του bit</h1>
+
+<div class="controls">
+  <div class="row">
+    <label>
+      Bits (0/1):
+      <input type="text" id="bitsInput" value="1 0 1 1 0 0 1 0" size="25">
+    </label>
+  </div>
+
+  <div class="row">
+    <label>
+      Διάρκεια bit (ms):
+      <input type="number" id="bitDuration" value="100" min="10" max="1000" step="10">
+    </label>
+  </div>
+
+  <div class="row">
+    <label>
+      Jitter (μετατόπιση δειγματοληψίας, % της διάρκειας bit):
+      <input type="range" id="jitterRange" min="0" max="40" value="0">
+      <span id="jitterValue">0%</span>
+    </label>
+  </div>
+
+  <div class="row">
+    <button id="drawBtn">Σχεδίαση / Ενημέρωση</button>
+  </div>
+</div>
+
+<canvas id="canvas" width="1000" height="260"></canvas>
+
+<div class="legend">
+  <span><span class="square dataLine"></span>Γραμμή Δεδομένων (0/1)</span>
+  <span><span class="square clockLine"></span>Ιδανικά Όρια Bits (πομπός)</span>
+  <span><span class="square samplePoint"></span>Σημείο Δειγματοληψίας (δέκτης)</span>
+  <span><span class="square errorSample"></span>Δειγματοληψία Λάθους (λάθος bit)</span>
+</div>
+
+<p style="font-size: 13px; margin-top: 10px; max-width: 900px;">
+Ο δέκτης δειγματοληπτεί περίπου στη μέση της διάρκειας κάθε bit. Αν το σημείο δειγματοληψίας
+μετατοπιστεί πολύ (jitter) κοντά στα όρια μεταξύ bits, αυξάνεται η πιθανότητα να
+“μπερδευτεί” με το προηγούμενο ή το επόμενο bit.
+</p>
+
+<script>
+(function() {
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+
+  const bitsInput = document.getElementById("bitsInput");
+  const bitDurationInput = document.getElementById("bitDuration");
+  const jitterRange = document.getElementById("jitterRange");
+  const jitterValue = document.getElementById("jitterValue");
+  const drawBtn = document.getElementById("drawBtn");
+
+  jitterRange.addEventListener("input", () => {
+    jitterValue.textContent = jitterRange.value + "%";
+  });
+
+  drawBtn.addEventListener("click", draw);
+
+  // Draw immediately on load
+  draw();
+
+  function parseBits(str) {
+    return str
+      .split(/[\s,]+/)
+      .map(b => b.trim())
+      .filter(b => b === "0" || b === "1")
+      .map(Number);
+  }
+
+  function draw() {
+    const bits = parseBits(bitsInput.value);
+    if (bits.length === 0) {
+      alert("Δώσε τουλάχιστον ένα bit (0 ή 1).");
+      return;
+    }
+
+    const bitDurationMs = Number(bitDurationInput.value) || 100;
+    const jitterPercent = Number(jitterRange.value) || 0;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const marginLeft = 40;
+    const marginRight = 20;
+    const marginTop = 30;
+    const marginBottom = 40;
+
+    const usableWidth = w - marginLeft - marginRight;
+    const totalDurationMs = bits.length * bitDurationMs;
+
+    // scale: x = marginLeft + (t / totalDurationMs) * usableWidth
+    function tToX(t) {
+      return marginLeft + (t / totalDurationMs) * usableWidth;
+    }
+
+    // rows
+    const dataY = marginTop + 40;
+    const clockY = marginTop + 110;
+    const sampleY = marginTop + 180;
+
+    drawAxes();
+    drawDataLine(bits, tToX, dataY, bitDurationMs);
+    drawClock(bits, tToX, clockY, bitDurationMs);
+    drawSamples(bits, tToX, sampleY, bitDurationMs, jitterPercent);
+
+    drawLabels(dataY, clockY, sampleY);
+
+    // ---- Drawing helper functions ----
+
+    function drawAxes() {
+      ctx.save();
+      ctx.strokeStyle = "#333";
+      ctx.lineWidth = 1;
+
+      // horizontal guides
+      [dataY, clockY, sampleY].forEach(y => {
+        ctx.beginPath();
+        ctx.moveTo(marginLeft, y);
+        ctx.lineTo(w - marginRight, y);
+        ctx.stroke();
+      });
+
+      ctx.restore();
+    }
+
+    function drawDataLine(bits, tToX, y, bitDur) {
+      ctx.save();
+      ctx.strokeStyle = "#00c8ff";
+      ctx.lineWidth = 2;
+
+      let t = 0;
+      ctx.beginPath();
+
+      // start at first bit level
+      const firstLevel = bits[0] === 1 ? -20 : 20;
+      ctx.moveTo(tToX(0), y + firstLevel);
+
+      for (let i = 0; i < bits.length; i++) {
+        const level = bits[i] === 1 ? -20 : 20;
+        const nextT = (i + 1) * bitDur;
+
+        // vertical edge at bit boundary (if change)
+        const xStart = tToX(i * bitDur);
+        const xEnd = tToX(nextT);
+
+        // ensure we are at correct level at start
+        ctx.lineTo(xStart, y + level);
+        // horizontal line for this bit
+        ctx.lineTo(xEnd, y + level);
+      }
+
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawClock(bits, tToX, y, bitDur) {
+      ctx.save();
+      ctx.strokeStyle = "#ffcc00";
+      ctx.lineWidth = 1.5;
+
+      ctx.beginPath();
+      for (let i = 0; i <= bits.length; i++) {
+        const t = i * bitDur;
+        const x = tToX(t);
+        // vertical tick
+        ctx.moveTo(x, y - 25);
+        ctx.lineTo(x, y + 25);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawSamples(bits, tToX, y, bitDur, jitterPercent) {
+      ctx.save();
+      ctx.lineWidth = 1;
+
+      const jitterFrac = jitterPercent / 100;
+
+      for (let i = 0; i < bits.length; i++) {
+        const idealT = (i + 0.5) * bitDur;
+
+        // jitter μπορεί να πάει +/- jitterFrac * bitDur
+        const maxShift = jitterFrac * bitDur;
+        // για σταθερή εικόνα χωρίς random, θα μετακινήσουμε προς τα δεξιά:
+        const sampleT = idealT + maxShift;
+
+        const x = tToX(sampleT);
+
+        // ποιο bit "βλέπει" πραγματικά ο δέκτης;
+        const bitIndexSeen = Math.min(
+          bits.length - 1,
+          Math.max(0, Math.floor(sampleT / bitDur))
+        );
+        const bitSeen = bits[bitIndexSeen];
+        const bitSent = bits[i];
+        const isError = bitSeen !== bitSent;
+
+        // χρώμα ανάλογα με το αν έχουμε λάθος
+        ctx.strokeStyle = isError ? "#ff4444" : "#00ff66";
+        ctx.fillStyle = ctx.strokeStyle;
+
+        // μικρός κάθετος δείκτης
+        ctx.beginPath();
+        ctx.moveTo(x, y - 18);
+        ctx.lineTo(x, y + 18);
+        ctx.stroke();
+
+        // κύκλος στο κέντρο
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    function drawLabels(dataY, clockY, sampleY) {
+      ctx.save();
+      ctx.fillStyle = "#ccc";
+      ctx.font = "12px system-ui";
+
+      ctx.fillText("Δεδομένα (γραμμή μετάδοσης)", 5, dataY + 4);
+      ctx.fillText("Όρια bits (ρολόι πομπού)", 5, clockY + 4);
+      ctx.fillText("Δειγματοληψία δέκτη", 5, sampleY + 4);
+
+      ctx.restore();
+    }
+  }
+})();
+</script>
+</body>
+</html>
